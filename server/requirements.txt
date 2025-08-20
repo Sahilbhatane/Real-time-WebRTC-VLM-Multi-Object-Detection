@@ -1,0 +1,6 @@
+aiohttp==3.9.5
+aiortc==1.6.0
+onnxruntime==1.18.0
+opencv-python==4.10.0.84
+av==12.0.0
+numpy==1.26.4

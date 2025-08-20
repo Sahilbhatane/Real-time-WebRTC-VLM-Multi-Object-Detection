@@ -1,0 +1,17 @@
+FROM node:18-alpine AS build
+WORKDIR /app
+# Only copy package manifest first for caching
+COPY frontend/package.json frontend/package-lock.json* ./frontend/
+WORKDIR /app/frontend
+RUN npm install --production=false
+COPY frontend/ ./
+RUN npx vite build
+
+FROM node:18-alpine AS runtime
+WORKDIR /app
+ENV NODE_ENV=production
+RUN npm install -g serve@14
+COPY --from=build /app/frontend/dist ./dist
+EXPOSE 3000
+# MODE env passed via docker-compose for client logic selection
+CMD ["serve", "-s", "dist", "-l", "3000"]

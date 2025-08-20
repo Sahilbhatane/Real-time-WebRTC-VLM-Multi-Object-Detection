@@ -1,0 +1,10 @@
+FROM python:3.10-slim
+WORKDIR /app
+# System deps (optional): libgl for opencv headless usage
+RUN apt-get update && apt-get install -y --no-install-recommends libgl1 curl && rm -rf /var/lib/apt/lists/*
+COPY server/requirements.txt server/requirements.txt
+RUN pip install --no-cache-dir -r server/requirements.txt
+COPY server/ ./server/
+EXPOSE 8080
+ENV PYTHONUNBUFFERED=1
+CMD ["python", "server/app.py"]

@@ -1,0 +1,14 @@
+{
+  "name": "webrtc-signaling-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Minimal room-based WebRTC signaling server using ws.",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

@@ -1,0 +1,72 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Realtime Detect - Join</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body { font-family: system-ui, Arial, sans-serif; margin: 2rem; background:#111; color:#eee; }
+    .row { margin-bottom: 1rem; }
+    input { padding: .4rem .6rem; font-size: 1rem; }
+    button { padding: .5rem .9rem; font-size: 1rem; cursor: pointer; }
+    #qr img { background:#fff; padding:4px; border-radius:4px; }
+  </style>
+</head>
+<body>
+  <h1>Realtime WebRTC Detect</h1>
+  <div class="row">
+    <label>Room:
+      <input id="room" value="room1" />
+    </label>
+    <button id="gen">Random</button>
+  </div>
+  <div class="row">
+    <button id="openViewer">Open Viewer (this device)</button>
+    <button id="openMobile">Open Mobile (new tab)</button>
+  </div>
+  <div class="row">
+    <button id="makeQr">Generate QR for Mobile</button>
+    <div id="qr"></div>
+  </div>
+  <p style="max-width:640px; font-size:0.9rem; opacity:0.8">Workflow: Choose or randomize a room, open Mobile on your phone (scan QR), then open Viewer here (or on another screen). Both pages share the same room via ?room= param. Model file expected at /models/yolov5n.onnx.</p>
+  <script type="module">
+    // Robust QR import (handles CJS/ESM) + graceful fallback to external API if library fails.
+    async function loadQRLib(){
+      try {
+        const mod = await import('qrcode');
+        if (mod.default && mod.default.toDataURL) return mod.default; // ESM default
+        if (mod.toDataURL) return mod; // namespace import form
+        // Try dynamic re-import as namespace
+        const ns = await import(/* @vite-ignore */ 'qrcode');
+        return ns.default?.toDataURL ? ns.default : ns;
+      } catch (e) {
+        console.warn('[qr] local qrcode import failed', e);
+        return null;
+      }
+    }
+    function randRoom(){return 'r'+Math.random().toString(36).slice(2,8);}    
+    const roomInput = document.getElementById('room');
+    document.getElementById('gen').onclick = ()=> roomInput.value = randRoom();
+    document.getElementById('openViewer').onclick = ()=> window.open('/viewer.html?room='+encodeURIComponent(roomInput.value), '_blank');
+    document.getElementById('openMobile').onclick = ()=> window.open('/mobile.html?room='+encodeURIComponent(roomInput.value), '_blank');
+    document.getElementById('makeQr').onclick = async () => {
+      const url = location.origin + '/mobile.html?room=' + encodeURIComponent(roomInput.value);
+      const qrDiv = document.getElementById('qr');
+      qrDiv.textContent = 'Generating...';
+      const lib = await loadQRLib();
+      if (lib && lib.toDataURL) {
+        try {
+          const dataUrl = await lib.toDataURL(url, { width: 240, margin: 1 });
+          qrDiv.innerHTML = '<img alt="QR code" src="'+dataUrl+'" />';
+          return;
+        } catch (e) {
+          console.error('[qr] generation failed, falling back', e);
+        }
+      }
+      // Fallback: external quick API (only if local lib absent or failed)
+      const fallback = 'https://chart.googleapis.com/chart?cht=qr&chs=240x240&chl=' + encodeURIComponent(url);
+      qrDiv.innerHTML = '<img alt="QR code (fallback)" src="'+fallback+'" />';
+    };
+  </script>
+</body>
+</html>

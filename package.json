@@ -1,0 +1,14 @@
+{
+	"name": "realtime-webrtc-detect-root",
+	"private": true,
+	"version": "0.0.0",
+	"scripts": {
+		"dev": "cd frontend && npm run dev",
+		"bench": "node bench/bench.js --url http://localhost:5173/viewer.html --duration 30",
+		"fetch-model": "node scripts/fetch_model.js",
+		"postinstall": "node scripts/fetch_model.js"
+	},
+	"devDependencies": {
+		"puppeteer": "^22.12.1"
+	}
+}

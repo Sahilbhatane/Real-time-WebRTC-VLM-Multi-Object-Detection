@@ -1,0 +1,27 @@
+version: "3.9"
+services:
+	frontend:
+		build:
+			context: .
+			dockerfile: Dockerfile.frontend
+		environment:
+			- MODE=${MODE:-wasm}
+		ports:
+			- "3000:3000"
+		depends_on:
+			- signaling
+	signaling:
+		build:
+			context: signaling-server
+		command: node server.js
+		ports:
+			- "8888:8888"
+	server:
+		build:
+			context: .
+			dockerfile: Dockerfile.server
+		ports:
+			- "8080:8080"
+		depends_on:
+			- signaling
+		# Optional service; omit or comment out when running MODE=wasm only
