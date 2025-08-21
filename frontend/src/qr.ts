@@ -18,7 +18,18 @@ export async function renderMobileQr(containerId = 'qr') {
   if (!el) return;
   const params = new URLSearchParams(location.search);
   const room = params.get('room') || 'room1';
-  const mobileUrl = `${location.origin}/mobile.html?room=${encodeURIComponent(room)}`;
+  // Allow explicit public host override (e.g., ngrok domain) so QR points to a reachable HTTPS URL.
+  const overrideHost = (import.meta as any).env?.VITE_MOBILE_HOST || (import.meta as any).env?.VITE_PUBLIC_HOST;
+  let origin = location.origin;
+  if (overrideHost) {
+    try {
+      const loc = new URL(location.href);
+      // Preserve protocol (likely https if tunneled) unless host string already contains protocol.
+      if (/^https?:\/\//i.test(overrideHost)) origin = overrideHost.replace(/\/$/, '');
+      else origin = `${loc.protocol}//${overrideHost.replace(/\/$/, '')}`;
+    } catch {}
+  }
+  const mobileUrl = `${origin}/mobile.html?room=${encodeURIComponent(room)}`;
   el.innerHTML = '<span style="opacity:.7;font-size:12px">Generating QR...</span>';
   const lib = await loadLib();
   if (lib && lib.toDataURL) {

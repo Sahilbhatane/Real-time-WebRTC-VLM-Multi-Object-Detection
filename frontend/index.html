@@ -1,72 +1,132 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Realtime Detect - Join</title>
   <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Realtime Detect – Launch</title>
   <style>
-    body { font-family: system-ui, Arial, sans-serif; margin: 2rem; background:#111; color:#eee; }
-    .row { margin-bottom: 1rem; }
-    input { padding: .4rem .6rem; font-size: 1rem; }
-    button { padding: .5rem .9rem; font-size: 1rem; cursor: pointer; }
-    #qr img { background:#fff; padding:4px; border-radius:4px; }
+    :root { color-scheme: dark; }
+    body { margin:0; font-family: system-ui, sans-serif; background:#0b0f15; color:#e6e9ed; display:flex; min-height:100vh; }
+    main { margin:auto; width:100%; max-width:860px; padding:2.2rem 2.4rem 3rem; }
+  h1 { margin:0 0 1.1rem; font-size:1.9rem; letter-spacing:.6px; background:linear-gradient(90deg,#8fd6ff,#5bb8ff 50%,#8fd6ff); -webkit-background-clip:text; background-clip:text; color:transparent; }
+    p.lead { margin:.2rem 0 1.2rem; font-size:.95rem; opacity:.78; line-height:1.4; }
+    fieldset { border:1px solid #243041; border-radius:14px; padding:1.1rem 1.2rem 1.25rem; margin:0 0 1.1rem; backdrop-filter:blur(4px); background:linear-gradient(145deg,#151d27,#111821); }
+    legend { padding:0 .6rem; font-size:.75rem; letter-spacing:.8px; text-transform:uppercase; font-weight:600; opacity:.7; }
+    label { font-size:.8rem; text-transform:uppercase; letter-spacing:.7px; opacity:.7; display:block; margin-bottom:.35rem; }
+    input { width:220px; padding:.55rem .7rem; background:#1b2531; color:#e6edf4; border:1px solid #2d3947; border-radius:10px; font:600 .9rem system-ui; letter-spacing:.5px; }
+    .row { display:flex; flex-wrap:wrap; gap:.65rem; align-items:center; }
+    button { cursor:pointer; border:1px solid #2f3c4d; background:#223041; color:#e7edf4; padding:.65rem 1rem; font:600 .78rem system-ui; letter-spacing:.7px; border-radius:11px; display:inline-flex; gap:.5rem; align-items:center; transition:.22s background,.22s border; }
+    button:hover { background:#2b3c52; }
+    button:active { background:#1e2a38; }
+    button.secondary { background:#1b2531; }
+    #qrBox { min-height:250px; display:flex; align-items:center; justify-content:center; border:1px dashed #324355; border-radius:14px; margin-top:.9rem; background:#101820; padding:.9rem; font:12px system-ui; opacity:.8; }
+    #diag { font:11px ui-monospace, SFMono-Regular, Menlo, monospace; background:#111923; border:1px solid #283545; padding:.75rem .9rem; border-radius:12px; max-height:210px; overflow:auto; margin-top:1.1rem; line-height:1.35; }
+    #diag div { white-space:pre-wrap; }
+    .dot { width:10px; height:10px; border-radius:50%; display:inline-block; margin-right:6px; background:#555; }
+    .ok { background:#1ec78d !important; }
+    .warn { background:#ffb347 !important; }
+    .err { background:#ff5d5d !important; }
+    .flex { display:flex; gap:.6rem; flex-wrap:wrap; }
+    .note { font-size:.7rem; opacity:.55; margin-top:.6rem; letter-spacing:.6px; }
+    a { color:#5bb8ff; text-decoration:none; }
+    a:hover { text-decoration:underline; }
   </style>
 </head>
 <body>
-  <h1>Realtime WebRTC Detect</h1>
-  <div class="row">
-    <label>Room:
-      <input id="room" value="room1" />
-    </label>
-    <button id="gen">Random</button>
-  </div>
-  <div class="row">
-    <button id="openViewer">Open Viewer (this device)</button>
-    <button id="openMobile">Open Mobile (new tab)</button>
-  </div>
-  <div class="row">
-    <button id="makeQr">Generate QR for Mobile</button>
-    <div id="qr"></div>
-  </div>
-  <p style="max-width:640px; font-size:0.9rem; opacity:0.8">Workflow: Choose or randomize a room, open Mobile on your phone (scan QR), then open Viewer here (or on another screen). Both pages share the same room via ?room= param. Model file expected at /models/yolov5n.onnx.</p>
+  <main>
+    <h1>Realtime WebRTC Object Detection</h1>
+    <p class="lead">Launch the <strong>Viewer</strong> (desktop) and <strong>Mobile Capture</strong> (phone). Generate a QR that embeds your room name and (optionally) LAN IP so the phone can connect. This page runs diagnostics so buttons “just work”.</p>
+
+    <fieldset>
+      <legend>Room</legend>
+      <div class="row">
+        <div>
+          <label for="room">Room Name</label>
+          <input id="room" value="room1" autocomplete="off" />
+        </div>
+        <div>
+          <label for="detMode">Detector</label>
+          <select id="detMode" style="width:180px;padding:.55rem .7rem;background:#1b2531;color:#e6edf4;border:1px solid #2d3947;border-radius:10px;font:600 .75rem system-ui;">
+            <option value="coco" selected>COCO (TFJS)</option>
+          </select>
+        </div>
+        <div class="flex" style="align-self:flex-end; margin-bottom:.15rem;">
+          <button id="btnRandom" class="secondary" title="Random room">Random</button>
+          <button id="btnQr" class="secondary" title="Generate/Refresh QR">Generate QR</button>
+          <button id="btnViewer">Open Viewer</button>
+          <button id="btnMobile">Open Mobile</button>
+        </div>
+      </div>
+      <div id="qrBox">QR not generated yet.</div>
+      <div class="note">If pop‑ups are blocked the navigation will fallback to this tab. For phones, set environment variable <code>VITE_MOBILE_HOST</code> to your LAN IP before starting dev for non‑localhost QR.</div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Diagnostics</legend>
+      <div id="diag"></div>
+      <div class="note">Signaling must show reachable. If QR shows localhost your phone will fail; override host via <code>VITE_MOBILE_HOST</code>.</div>
+    </fieldset>
+  </main>
+
   <script type="module">
-    // Robust QR import (handles CJS/ESM) + graceful fallback to external API if library fails.
-    async function loadQRLib(){
-      try {
-        const mod = await import('qrcode');
-        if (mod.default && mod.default.toDataURL) return mod.default; // ESM default
-        if (mod.toDataURL) return mod; // namespace import form
-        // Try dynamic re-import as namespace
-        const ns = await import(/* @vite-ignore */ 'qrcode');
-        return ns.default?.toDataURL ? ns.default : ns;
-      } catch (e) {
-        console.warn('[qr] local qrcode import failed', e);
-        return null;
-      }
-    }
-    function randRoom(){return 'r'+Math.random().toString(36).slice(2,8);}    
+    const diagEl = document.getElementById('diag');
+    function log(line, cls='') { const d=document.createElement('div'); d.innerHTML=`<span class="dot ${cls}"></span>${line}`; diagEl.appendChild(d); }
+    function clearDiag(){ diagEl.innerHTML=''; }
+    clearDiag(); log('Diagnostics starting...');
+
     const roomInput = document.getElementById('room');
-    document.getElementById('gen').onclick = ()=> roomInput.value = randRoom();
-    document.getElementById('openViewer').onclick = ()=> window.open('/viewer.html?room='+encodeURIComponent(roomInput.value), '_blank');
-    document.getElementById('openMobile').onclick = ()=> window.open('/mobile.html?room='+encodeURIComponent(roomInput.value), '_blank');
-    document.getElementById('makeQr').onclick = async () => {
-      const url = location.origin + '/mobile.html?room=' + encodeURIComponent(roomInput.value);
-      const qrDiv = document.getElementById('qr');
-      qrDiv.textContent = 'Generating...';
-      const lib = await loadQRLib();
-      if (lib && lib.toDataURL) {
-        try {
-          const dataUrl = await lib.toDataURL(url, { width: 240, margin: 1 });
-          qrDiv.innerHTML = '<img alt="QR code" src="'+dataUrl+'" />';
-          return;
-        } catch (e) {
-          console.error('[qr] generation failed, falling back', e);
-        }
+    const qrBox = document.getElementById('qrBox');
+    const params = new URLSearchParams(location.search); if (params.get('room')) roomInput.value = params.get('room');
+    function updateUrl() { const p=new URLSearchParams(location.search); p.set('room',roomInput.value); history.replaceState({},'',location.pathname+'?'+p.toString()); }
+    roomInput.addEventListener('change', updateUrl);
+    document.getElementById('btnRandom').onclick = () => { roomInput.value = 'r'+Math.random().toString(36).slice(2,8); updateUrl(); generateQr(); };
+
+    async function importQrLib(){ try { const m= await import('qrcode'); return m.default?.toDataURL? m.default : (m.toDataURL? m: null); } catch(e){ log('QR lib load failed '+(e?.message||e),'warn'); return null; } }
+    function buildMobileUrl(){
+      const overrideHost = (import.meta.env && (import.meta.env.VITE_MOBILE_HOST || import.meta.env.VITE_PUBLIC_HOST)) || '';
+      let origin = location.origin;
+      if (overrideHost) { const proto=location.protocol; const port = location.port? ':'+location.port:''; origin = `${proto}//${overrideHost}${port}`; }
+      else if (location.hostname === 'localhost') { log('QR using localhost (phone cannot resolve) – set VITE_MOBILE_HOST', 'warn'); }
+      return origin + '/mobile.html?room=' + encodeURIComponent(roomInput.value);
+    }
+    async function generateQr(){
+      const url = buildMobileUrl(); qrBox.textContent='Generating...';
+      const lib = await importQrLib();
+      if (lib?.toDataURL) {
+        try { const dataUrl = await lib.toDataURL(url,{ width:230, margin:1 }); qrBox.innerHTML = `<div style="text-align:center"><img alt="Room QR" src="${dataUrl}" style="background:#fff;padding:4px;border-radius:8px"/><div style="margin-top:6px;font:11px system-ui;opacity:.7">${roomInput.value}</div></div>`; return; } catch(e){ log('QR gen failed '+(e?.message||e),'warn'); }
       }
-      // Fallback: external quick API (only if local lib absent or failed)
-      const fallback = 'https://chart.googleapis.com/chart?cht=qr&chs=240x240&chl=' + encodeURIComponent(url);
-      qrDiv.innerHTML = '<img alt="QR code (fallback)" src="'+fallback+'" />';
-    };
+      const fallback = 'https://chart.googleapis.com/chart?cht=qr&chs=230x230&chl='+encodeURIComponent(url);
+      qrBox.innerHTML = `<img alt="QR (fallback)" src="${fallback}" />`;
+    }
+    document.getElementById('btnQr').onclick = generateQr;
+
+    const detSel = document.getElementById('detMode');
+    function openPath(path){
+  const det = detSel ? detSel.value : 'coco';
+      const params = new URLSearchParams();
+      params.set('room', roomInput.value);
+      if (det === 'coco') { params.set('det','coco'); params.set('thr','0.4'); }
+      else if (det === 'yolo') { /* legacy path; optional thr */ }
+      const full = path+'?'+params.toString();
+      log('Open '+full);
+      const w=window.open(full,'_blank'); if(!w){ log('Popup blocked, same-tab nav '+full,'warn'); window.location.href=full; }
+    }
+    document.getElementById('btnViewer').onclick=()=>openPath('/viewer.html');
+    document.getElementById('btnMobile').onclick=()=>openPath('/mobile.html');
+
+    function featureChecks(){
+      'RTCPeerConnection' in window ? log('RTCPeerConnection OK','ok'): log('RTCPeerConnection missing','err');
+      'mediaDevices' in navigator ? log('mediaDevices OK','ok'): log('mediaDevices missing','warn');
+      if (location.protocol !== 'https:' && location.hostname !== 'localhost') log('Non-HTTPS origin may block camera','warn');
+    }
+    async function testSignaling(){
+      const host = import.meta.env?.VITE_SIGNAL_HOST || location.hostname; const port = import.meta.env?.VITE_SIGNAL_PORT || '8888';
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws'; const url = `${proto}://${host}:${port}`;
+      return new Promise(res=>{ try { const ws=new WebSocket(url); const t=setTimeout(()=>{ log('Signaling timeout '+url,'err'); try{ws.close();}catch{} res(false);},3500); ws.onopen=()=>{clearTimeout(t); log('Signaling reachable '+url,'ok'); ws.close(); res(true);}; ws.onerror=()=>{clearTimeout(t); log('Signaling error '+url,'err'); res(false);} } catch(e){ log('Signaling exception '+(e?.message||e),'err'); res(false);} });
+    }
+    featureChecks();
+    testSignaling();
+    generateQr();
   </script>
 </body>
 </html>

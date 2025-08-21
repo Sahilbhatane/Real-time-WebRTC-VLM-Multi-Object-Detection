@@ -1,4 +1,6 @@
 import { connectSignaling, sendToRoom } from './signaling.js';
+import { initDetector, runDetections } from './detector.js';
+import { drawDetections } from './overlay.js';
 
 interface FrameMeta { frame_id: number; capture_ts: number; }
 
@@ -14,6 +16,9 @@ const room = resolveRoom();
 let pc: RTCPeerConnection;
 let metaChannel: RTCDataChannel;
 let frameId = 0;
+
+const debugInfoEl = document.getElementById('debug-info');
+function dbg(msg: string) { if (debugInfoEl) debugInfoEl.textContent = (debugInfoEl.textContent||'') + msg + "\n"; }
 
 async function init() {
   const videoEl = document.getElementById('local') as HTMLVideoElement;
@@ -62,6 +67,7 @@ async function init() {
     videoEl.srcObject = stream;
     try { await videoEl.play(); } catch {}
     setNotice('Camera streaming in room: ' + room);
+    dbg('Room: ' + room);
 
     pc = new RTCPeerConnection({
       iceServers: [ { urls: [ 'stun:stun.l.google.com:19302' ] } ]
@@ -84,6 +90,7 @@ async function init() {
 
     // Connect signaling then create offer.
     const ws = await signalingPromise;
+    dbg('Signaling open: ' + (ws.url||''));
     pc.onconnectionstatechange = () => console.log('[mobile] pc state', pc.connectionState);
   ws.addEventListener('close', () => setNotice('Signaling closed. Retrying or reload.'));
   ws.addEventListener('error', () => setNotice('Signaling error (WS). Check IP / firewall.'));
@@ -92,7 +99,7 @@ async function init() {
     await pc.setLocalDescription(offer);
     sendToRoom(ws, { type: 'offer', sdp: offer.sdp });
 
-    ws.addEventListener('message', async (ev: MessageEvent) => {
+  ws.addEventListener('message', async (ev: MessageEvent) => {
       let msg: any; try { msg = JSON.parse(ev.data as string); } catch { return; }
       if (msg._system) return; // ignore system events
       if (msg.type === 'answer' && msg.sdp) {
@@ -102,6 +109,9 @@ async function init() {
         try { await pc.addIceCandidate(msg.candidate); } catch (e) { console.warn('addIceCandidate failed', e); }
       }
     });
+
+  // Start local detection loop (COCO) for on-phone preview
+  startLocalPreviewDetection(videoEl);
   } catch (e) {
     console.error('Failed to init mobile capture', e);
     let reason = (e as any)?.name || (e as any)?.message || String(e);
@@ -139,3 +149,34 @@ function startMetaLoop() {
 const signalingPromise = connectSignaling(room);
 
 init();
+
+// ---------------- Local preview detection (optional) ------------------
+async function startLocalPreviewDetection(videoEl: HTMLVideoElement) {
+  const canvasEl = document.getElementById('overlay') as HTMLCanvasElement | null;
+  const statsEl = document.getElementById('mob-stats') as HTMLElement | null;
+  if (!canvasEl) return; // UI not present
+  const overlayCanvas: HTMLCanvasElement = canvasEl; // non-null alias
+  const ctx = overlayCanvas.getContext('2d');
+  if (!ctx) return; // cannot draw
+  await initDetector();
+  const slider = document.getElementById('thrSlider') as HTMLInputElement | null;
+  const thrVal = document.getElementById('thrVal');
+  let thr = 0.4;
+  if (slider) {
+    slider.addEventListener('input', () => { thr = parseFloat(slider.value); if (thrVal) thrVal.textContent = thr.toFixed(2); });
+  }
+  let frameIdLocal = 0;
+  function loop() {
+    if (videoEl.readyState >= 2) {
+      runDetections(videoEl, thr).then(dets => {
+        const msg = { frame_id: frameIdLocal++, capture_ts: performance.now()/1000, recv_ts: Date.now(), inference_ts: Date.now(), mode: 'coco', detections: dets } as any;
+        drawDetections(msg, videoEl, overlayCanvas, ctx as CanvasRenderingContext2D);
+        if (statsEl && frameIdLocal % 10 === 0) {
+          statsEl.textContent = `thr=${thr.toFixed(2)}\nboxes=${dets.length}\nframes=${frameIdLocal}`;
+        }
+      }).catch(()=>{});
+    }
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+}

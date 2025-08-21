@@ -1,43 +1,76 @@
-# Architecture & Evaluation Report
+# Architecture & Evaluation Report (Updated – COCO‑Only)
 
-## Summary
-Real-time mobile (browser) camera → WebRTC uplink → desktop viewer. Inference runs either in-browser (WASM/WebGPU) or remotely (Python aiortc) and returns detection JSON via DataChannel for immediate canvas overlay.
+## 1. Summary
+Realtime mobile browser camera stream → WebRTC uplink → desktop viewer. Object detection now runs client‑side in the **viewer** (and optionally in the **mobile preview**) using **TensorFlow.js COCO‑SSD (lite_mobilenet_v2)**. A legacy YOLO ONNX/WASM path was removed to shrink dependencies and simplify setup. An optional Python server mode can still supply detection JSON over a `detections` DataChannel, but is not required for the default flow.
 
-## Rationale (WebGPU / WASM)
-WASM (with optional WebGPU EP) enables low-latency inference directly in the viewer without server round trip, ideal for bandwidth / privacy and for a “low-resource” interview constraint. WebGPU when present accelerates matrix ops; fallback WASM remains portable.
+```
+Phone (mobile.html) --(WebRTC video)--> Viewer (viewer.html + COCO-SSD)
+								   \--(optional DataChannel: detections if server mode)
+```
 
-## Low-Resource Mode
-- Model: YOLOv5 nano ONNX (quantization optional).
-- Input: 320×240 capture (scaled to 320×320 model input) to cap compute.
-- Target FPS: 10–15 (meta channel pacing + inference throttle).
-- Expected CPU (i5 / 8GB): <1 full core for processing; spikes on first load (JIT) then steady.
-- Single-frame buffer ensures freshness > raw throughput.
+## 2. Key Design Choices
+| Concern | Choice | Rationale |
+|---------|--------|-----------|
+| Inference location | In‑browser (viewer) | Eliminates server round‑trip latency & infra cost; privacy (frames stay local). |
+| Model | COCO‑SSD lite_mobilenet_v2 (TFJS) | Balanced size vs accuracy; quick cold start (<2–3s on typical desktop). |
+| Backend selection | `webgl` → fallback `cpu` | Highest availability across browsers; no experimental flags required. |
+| Threshold control | Live slider (viewer + mobile preview) | Instant feedback, tuning for scene or lighting without reload. |
+| Metrics source | Lightweight JS accumulation | Avoids heavy analytics libs; just enough for FPS & latency snapshot. |
+| Backpressure | Single most‑recent frame (overwrite) | Keeps latency bounded under load (no growing queue). |
+| Mobile preview | Optional local COCO loop | User can confirm camera framing & detection quality before relying on viewer. |
 
-## Backpressure Policy
-Single pending frame (overwrite). Tradeoff: maximum freshness & bounded latency vs. potential missed intermediate motion. Beneficial in video analytics where most recent frame > historical backlog; prevents queue growth when inference slower than capture.
+## 3. Low‑Resource Mode & Efficiency Techniques
+| Aspect | Technique |
+|--------|-----------|
+| Resolution | Typical mobile capture 320×240 to 640×480; viewer detection loop throttled to ~8 FPS by default (configurable). |
+| Model size | Lite backbone reduces parameter count & memory; loaded once then reused. |
+| Frame pacing | `requestAnimationFrame` + time gate (frameInterval) prevents runaway inference. |
+| Adaptive threshold | User lowers `thr` to raise recall instead of increasing model size. |
+| WebGL fallback | If WebGL unavailable (headless / restricted), CPU backend still works (lower FPS but functional). |
+| Stats sampling | RTCPeerConnection stats polled every 2s (not every frame) to reduce overhead. |
+| Mobile preview isolation | Preview loop does not send detections upstream—no extra bandwidth. |
 
-## Metrics
-Collected via `metrics.ts`:
-- e2e_latency_ms: capture → overlay draw.
-- network_latency_ms: capture → viewer receipt (server jitter indicator).
-- server_latency_ms: viewer receipt → inference complete (server mode only).
-- processed_fps: detections / second.
-- uplink/downlink_kbps: from RTCPeerConnection stats.
-Percentiles (p50/p95) over sliding window.
+Expected resource profile (desktop mid‑range CPU + integrated GPU): ~8 FPS COCO with <40% of a single core plus modest GPU fragment work; CPU fallback: ~3–5 FPS.
 
-## Failure Modes & Mitigations
-- Clock skew: rely primarily on relative (e2e) viewer computations.
-- CPU overload: drop old frames automatically (overwrite policy) + lower FPS.
-- Network loss: empty detection arrays still emitted (pipeline alive signal).
+## 4. Backpressure Policy (Single Pending Frame)
+**Policy:** For each loop iteration only the *latest* frame is processed; any intermediate captured frames are implicitly dropped. 
 
-## Security / Privacy Notes
-No persistence; media flows P2P where possible. Server mode only processes frames transiently in-memory.
+**Why:**
+* Bounds end‑to‑end latency even when inference slows (no queue).
+* Ensures overlay reflects current scene, not stale frames.
+* Simplifies memory (no ring buffer / copy churn).
 
-## Next Improvement (One Line)
-Adopt WebTransport (or QUIC DataChannel fallback) + model quantization aware WebGPU kernels for lower jitter and reduced CPU.
+**Trade‑off:** Small fast motions between processed frames might be missed. Acceptable for a demonstration where freshness > exhaustive recall.
 
-## Loom Video Checklist
-1. Show phone → viewer with boxes.
-2. Open metrics.json (latency & fps).
-3. Mention single-frame buffer & its benefit.
-4. State improvement line (above).
+## 5. Metrics (Current Simplified Set)
+Field | Description
+------|------------
+`processed_fps` | Inferred detections per second (viewer side).
+`e2e_latency_ms.p50/p95` | Capture timestamp (from meta channel) → overlay draw percentile.
+`uplink_kbps` | Approx incoming video bitrate (PC stats delta).
+Duration is reported for context. (Downlink detections bitrate removed: local inference doesn’t transmit boxes.)
+
+## 6. Failure Modes & Mitigations
+| Risk | Symptom | Mitigation |
+|------|---------|------------|
+| WebGL blocked | Console: backend fallback CPU | Auto fallback; keep FPS modest. |
+| High CPU / thermal | FPS drops | Lower threshold or target FPS; reduce camera resolution. |
+| No detections | Empty boxes; stats show processed_fps>0 | Lower `thr`; confirm model loaded log; ensure adequate lighting. |
+| Stalled metrics | processed_fps=0 | Video not playing or model load error (check console). |
+| Clock skew (meta) | Latency spikes unrealistic | Percentiles robust; severity limited to display metrics only. |
+
+## 7. Security & Privacy
+Peer‑to‑peer media (STUN) preferred; no frame persistence. Local detection keeps raw frames off servers. Optional tunneling (ngrok) only proxies transport, not storage.
+
+## 8. Next Improvement Ideas (Short List)
+1. Add per‑class color coding & legend.
+2. Dynamic FPS auto‑tuning (lower when idle scene / no detections).
+3. Switch to a quantized WebAssembly backend for uniform CPU perf when WebGL absent.
+4. Integrate WebRTC insertable streams for on‑device blurring / privacy masks.
+
+---
+**Demo Checklist**
+1. Start viewer & mobile; show COCO boxes + live threshold slider.
+2. Open stats panel (JSON) to cite FPS & latency.
+3. Explain single-frame overwrite policy.
+4. Mention one improvement (e.g., adaptive FPS) to close.

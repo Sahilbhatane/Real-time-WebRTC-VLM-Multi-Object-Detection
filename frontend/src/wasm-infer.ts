@@ -1,22 +1,4 @@
-/**
- * wasm-infer.ts
- * High-level ONNXRuntime Web (onnxruntime-web) inference utilities.
- * - Prefers WebGPU for acceleration; falls back to WASM.
- * - Maintains a SINGLE-ELEMENT frame buffer to enforce real-time semantics (drop old frames if slow).
- * - Provides YOLO-style postprocessing + NMS and DataChannel emission with agreed JSON schema.
- *
- * BACKPRESSURE STRATEGY: We only ever store 1 pending frame. If a new frame arrives while inference
- * is busy, the old pending frame is replaced. This minimizes end-to-end (E2E) latency by avoiding
- * queue buildup that would otherwise cause the viewer to see stale detections.
- *
- * TIMESTAMPS & LATENCY: capture_ts & frame_id (sourced from the capture side) combined with local
- * recv_ts / inference_ts allow computation of pipeline latency (capture -> inference output).
- */
-
 import * as ort from 'onnxruntime-web';
-
-// ---------------------------- Types & Interfaces ----------------------------
-
 export interface Detection {
   label: string;
   score: number;            // 0..1
@@ -30,10 +12,14 @@ export interface InferenceOptions {
   detectionsChannel: RTCDataChannel;        // DataChannel named 'detections'
   modelInputSize?: { w: number; h: number }; // default 320x320
   targetFps?: number;                       // default 12
-  maxScoreThreshold?: number;               // default 0.3 (post-NMS score filter)
+  /** Minimum confidence score threshold (alias retained: maxScoreThreshold for backward compat) */
+  maxScoreThreshold?: number;               // legacy name (minimum acceptance threshold)
+  scoreThreshold?: number;                  // preferred name
   iouThreshold?: number;                    // NMS IoU threshold, default 0.45
   classLabels?: string[];                   // Optional array mapping class index -> label
   debug?: boolean;                          // Enable per-inference timing logs
+  classAgnosticNms?: boolean;               // default false; if true, NMS across classes
+  preserveAspectRatio?: boolean;            // default true; letterbox resize instead of stretch
   /** Optional override send hook; else default JSON send */
   sendDetections?: (dc: RTCDataChannel, payload: DetectionMessage) => void;
 }
@@ -72,13 +58,6 @@ export function submitFrame(
   };
 }
 
-// ---------------------------- Model Initialization --------------------------
-
-/**
- * Initialize an ONNX model session, preferring WebGPU then WASM fallback.
- * WebGPU typically offers lower latency via GPU acceleration. If unavailable, WASM
- * provides broad compatibility with acceptable performance for modest models.
- */
 export async function initModel(modelUrl: string): Promise<ort.InferenceSession> {
   // Optional: set custom WASM path hosting (comment if using default CDN/bundled workers)
   // (window as any).ort = ort; // for debugging
@@ -99,26 +78,45 @@ export async function initModel(modelUrl: string): Promise<ort.InferenceSession>
   }
 }
 
-// ---------------------------- Inference Loop -------------------------------
-
-/**
- * Run continuous inference loop respecting target FPS & single-frame buffer.
- * Always favors processing the MOST RECENT available frame (older pending frame replaced).
- */
 export async function runInferenceLoop(
   session: ort.InferenceSession,
   options: InferenceOptions
 ): Promise<void> {
   const {
     detectionsChannel,
-    modelInputSize = { w: 320, h: 320 },
+  modelInputSize = { w: 320, h: 320 },
     targetFps = 12,
     maxScoreThreshold = 0.3,
     iouThreshold = 0.45,
     classLabels,
     debug = false,
+    classAgnosticNms = false,
+    preserveAspectRatio = true,
     sendDetections,
+    scoreThreshold
   } = options;
+
+  const minScore = (typeof scoreThreshold === 'number') ? scoreThreshold : maxScoreThreshold;
+
+  // Attempt to auto‑detect model input dimensions if caller passed default 320x320
+  // and the ONNX model supplies static dims (common YOLO export e.g. 640x640).
+  try {
+    if (modelInputSize.w === 320 && modelInputSize.h === 320) {
+      const first = session.inputNames?.[0];
+      const meta: any = first && (session as any).inputMetadata ? (session as any).inputMetadata[first] : null;
+      const dims: number[] | undefined = meta?.dimensions;
+      if (Array.isArray(dims) && dims.length === 4) {
+        const [n, c, h, w] = dims.map(d => (typeof d === 'number' ? d : -1));
+        if (w > 0 && h > 0 && (w !== modelInputSize.w || h !== modelInputSize.h)) {
+          (modelInputSize.w as number) = w;
+          (modelInputSize.h as number) = h;
+          if (debug) console.log(`[infer] Auto‑detected model input size ${w}x${h}`);
+        }
+      }
+    }
+  } catch (e) {
+    if (debug) console.warn('[infer] model size auto-detect failed', e);
+  }
 
   const frameIntervalMs = 1000 / targetFps;
   let lastLoopTs = performance.now();
@@ -159,7 +157,22 @@ export async function runInferenceLoop(
     let preprocessStart = performance.now();
     // Draw source scaled to model input size (simple fit). For higher accuracy, maintain aspect & letterbox.
   if (!ctx) { busy = false; requestAnimationFrame(loop as any); return; }
-  ctx.drawImage(frame.source as any, 0, 0, modelInputSize.w, modelInputSize.h);
+    const src: any = frame.source as any;
+    const srcW = (src.videoWidth || src.width || modelInputSize.w);
+    const srcH = (src.videoHeight || src.height || modelInputSize.h);
+    let scale = 1, padX = 0, padY = 0, drawW = modelInputSize.w, drawH = modelInputSize.h;
+    if (preserveAspectRatio) {
+      scale = Math.min(modelInputSize.w / srcW, modelInputSize.h / srcH);
+      drawW = srcW * scale;
+      drawH = srcH * scale;
+      padX = (modelInputSize.w - drawW) / 2;
+      padY = (modelInputSize.h - drawH) / 2;
+      ctx.clearRect(0,0,modelInputSize.w, modelInputSize.h);
+      ctx.drawImage(src, 0, 0, srcW, srcH, padX, padY, drawW, drawH);
+    } else {
+      ctx.drawImage(src, 0, 0, modelInputSize.w, modelInputSize.h);
+      scale = modelInputSize.w / srcW; // treat as uniform (assume square target)
+    }
   const imageData = (ctx as any).getImageData(0, 0, modelInputSize.w, modelInputSize.h);
     const { data } = imageData; // RGBA layout
 
@@ -190,11 +203,13 @@ export async function runInferenceLoop(
     const inferMs = performance.now() - inferStart;
 
     let postStart = performance.now();
-    const detections = postprocessYolo(outputs, {
-      maxScoreThreshold,
+  const detections = postprocessYolo(outputs, {
+      scoreThreshold: minScore,
       iouThreshold,
       classLabels,
       inputSize: modelInputSize,
+      letterbox: preserveAspectRatio ? { padX, padY, scale, srcW, srcH } : undefined,
+      classAgnosticNms
     });
     const postMs = performance.now() - postStart;
 
@@ -218,8 +233,13 @@ export async function runInferenceLoop(
     }
 
     if (debug) {
-      console.log(`[infer] frame ${frame.frame_id} det=${detections.length} ` +
-        `pre=${preprocessMs.toFixed(1)}ms infer=${inferMs.toFixed(1)}ms post=${postMs.toFixed(1)}ms`);
+      const firstDet = detections[0];
+      console.log(`[infer] frame ${frame.frame_id} det=${detections.length}` +
+        ` pre=${preprocessMs.toFixed(1)}ms infer=${inferMs.toFixed(1)}ms post=${postMs.toFixed(1)}ms` +
+        (firstDet ? ` sample=${firstDet.label}@${(firstDet.score*100).toFixed(1)}%` : '')); 
+      if (!detections.length) {
+        (globalThis as any).DEBUG_YOLO_SHAPE = true; // trigger variant logging in postprocess
+      }
     }
 
     busy = false;
@@ -231,18 +251,14 @@ export async function runInferenceLoop(
 
 // ---------------------------- YOLO Postprocessing --------------------------
 interface PostprocessOpts {
-  maxScoreThreshold: number;
+  scoreThreshold: number;          // minimum probability after obj * class
   iouThreshold: number;
   classLabels?: string[];
   inputSize: { w: number; h: number };
+  letterbox?: { padX: number; padY: number; scale: number; srcW: number; srcH: number };
+  classAgnosticNms?: boolean;
 }
 
-/**
- * Postprocess YOLO-like outputs.
- * ASSUMPTION: One output with shape [1, N, (5 + numClasses)] OR [1, (5+numClasses), N].
- * Box format expected: (cx, cy, w, h) in model input coordinate space.
- * Values converted to normalized [0,1] XYXY.
- */
 export function postprocessYolo(
   outputs: ort.InferenceSession.OnnxValueMapType,
   opts: PostprocessOpts
@@ -252,60 +268,93 @@ export function postprocessYolo(
   const out: any = outTensors[0];
   const data = out.data as Float32Array | number[];
   const dims = out.dims as number[];
+  const { scoreThreshold, classLabels, inputSize, letterbox, classAgnosticNms = false } = opts;
+  let variant = '';
+  const dets: Detection[] = [];
+  // Track if we detect non-sigmoid style logits (values outside [0,1]).
+  let sawLogit = false;
 
-  let n = 0, boxLen = 0, numClasses = 0, transposed = false;
-  if (dims.length === 3) {
-    // [1, N, 5+classes]
-    if (dims[0] === 1) {
-      n = dims[1];
-      boxLen = dims[2];
-    } else if (dims[1] === 1) { // possibly [C,1,N] style (rare)
-      n = dims[2];
-      boxLen = dims[0];
-      transposed = true;
+  function sigmoid(x:number) { return 1 / (1 + Math.exp(-x)); }
+
+  function pushDet(cx:number, cy:number, w:number, h:number, obj:number, classScores:number[]) {
+    // Detect if values appear to be raw logits (common if export skipped final sigmoid).
+    if (obj > 1 || obj < 0) { sawLogit = true; }
+    if (!sawLogit) {
+      for (let i=0;i<classScores.length;i++) {
+        const v = classScores[i]; if (v > 1 || v < 0) { sawLogit = true; break; }
+      }
     }
-  } else if (dims.length === 2) { // [N, 5+classes]
-    n = dims[0]; boxLen = dims[1];
-  }
-  if (!n || boxLen < 6) return [];
-  numClasses = boxLen - 5; // (cx,cy,w,h,obj) + classes
-
-  const dets: { score: number; label: string; xmin: number; ymin: number; xmax: number; ymax: number }[] = [];
-  const { maxScoreThreshold, classLabels, inputSize } = opts;
-
-  for (let i = 0; i < n; i++) {
-    const base = transposed ? i + n * 0 : i * boxLen; // simplified; adjust if encountering alt layout
-    const cx = data[base + 0];
-    const cy = data[base + 1];
-    const w = data[base + 2];
-    const h = data[base + 3];
-    const obj = data[base + 4];
-    if (obj <= 0) continue;
-
-    let bestScore = -1; let bestClass = -1;
-    for (let c = 0; c < numClasses; c++) {
-      const clsScore = data[base + 5 + c];
-      const prob = clsScore * obj; // standard YOLO combination
-      if (prob > bestScore) { bestScore = prob; bestClass = c; }
+    if (sawLogit) {
+      obj = sigmoid(obj);
+      for (let i=0;i<classScores.length;i++) classScores[i] = sigmoid(classScores[i]);
     }
-    if (bestScore < maxScoreThreshold) continue;
-
+    if (obj <= 0) return;
+    let bestScore = -1, bestClass = -1;
+    for (let c=0;c<classScores.length;c++) {
+      const prob = classScores[c] * obj; if (prob > bestScore) { bestScore = prob; bestClass = c; }
+    }
+    if (bestScore < scoreThreshold) return;
     const label = classLabels?.[bestClass] ?? `cls${bestClass}`;
-    // Convert center format to corner, then normalize
-    const x0 = (cx - w / 2) / inputSize.w;
-    const y0 = (cy - h / 2) / inputSize.h;
-    const x1 = (cx + w / 2) / inputSize.w;
-    const y1 = (cy + h / 2) / inputSize.h;
-
-    dets.push({
-      score: bestScore,
-      label,
-      xmin: clamp01(x0), ymin: clamp01(y0), xmax: clamp01(x1), ymax: clamp01(y1)
-    });
+    // Undo letterbox (if applied) BEFORE normalizing to original frame dims.
+    let xCenter = cx, yCenter = cy, bw = w, bh = h;
+    let normWRef = inputSize.w, normHRef = inputSize.h; // fallback
+    if (letterbox) {
+      const { padX, padY, scale, srcW, srcH } = letterbox;
+      xCenter = (cx - padX) / scale;
+      yCenter = (cy - padY) / scale;
+      bw = w / scale; bh = h / scale;
+      normWRef = srcW; normHRef = srcH;
+    }
+    const x0 = (xCenter - bw/2) / normWRef;
+    const y0 = (yCenter - bh/2) / normHRef;
+    const x1 = (xCenter + bw/2) / normWRef;
+    const y1 = (yCenter + bh/2) / normHRef;
+    dets.push({ label, score: bestScore, xmin: clamp01(x0), ymin: clamp01(y0), xmax: clamp01(x1), ymax: clamp01(y1) });
   }
 
-  // Apply Non-Max Suppression (NMS)
-  return nonMaxSuppression(dets, opts.iouThreshold);
+  if (dims.length === 3 && dims[0] === 1) {
+    // [1, N, 5+classes]
+    const N = dims[1]; const boxLen = dims[2]; const numClasses = boxLen - 5; variant = '1xNxC';
+    for (let i=0;i<N;i++) {
+      const base = i * boxLen;
+      pushDet(data[base], data[base+1], data[base+2], data[base+3], data[base+4], data.slice(base+5, base+5+numClasses) as number[]);
+    }
+  } else if (dims.length === 3 && dims[2] === 1) {
+    // Possibly [1, 5+classes, N] (rare) – not fully implemented; warn.
+    variant = '1xCxN';
+    if ((globalThis as any).DEBUG_YOLO_SHAPE) {
+      console.warn('[postprocessYolo] Unimplemented variant 1xCxN dims=', dims);
+    }
+  } else if (dims.length === 2) {
+    // [N, 5+classes]
+    const N = dims[0]; const boxLen = dims[1]; const numClasses = boxLen - 5; variant = 'NxC';
+    for (let i=0;i<N;i++) {
+      const base = i * boxLen;
+      pushDet(data[base], data[base+1], data[base+2], data[base+3], data[base+4], data.slice(base+5, base+5+numClasses) as number[]);
+    }
+  } else if (dims.length === 5 && dims[0] === 1) {
+    // [1, anchors, gy, gx, 5+classes]
+    const anchors = dims[1], gy = dims[2], gx = dims[3], boxLen = dims[4]; const numClasses = boxLen - 5; variant = '1xAxyC';
+    let idx = 0;
+    for (let a=0;a<anchors;a++) {
+      for (let y=0;y<gy;y++) {
+        for (let x=0;x<gx;x++) {
+          const base = idx * boxLen; idx++;
+          pushDet(data[base], data[base+1], data[base+2], data[base+3], data[base+4], data.slice(base+5, base+5+numClasses) as number[]);
+        }
+      }
+    }
+  } else {
+    return [];
+  }
+
+  const nms = nonMaxSuppression(dets, opts.iouThreshold, classAgnosticNms);
+  // If in debug mode via console, log variant if zero detections to help diagnose mismatched format.
+  if (nms.length === 0 && (globalThis as any).DEBUG_YOLO_SHAPE) {
+    console.warn('[postprocessYolo] zero detections variant=', variant, 'dims=', dims, 'threshold=', scoreThreshold);
+  if (sawLogit) console.warn('[postprocessYolo] Detected raw logits, applied sigmoid. Consider verifying export flags.');
+  }
+  return nms;
 }
 
 function clamp01(v: number) { return v < 0 ? 0 : v > 1 ? 1 : v; }
@@ -326,7 +375,22 @@ function iou(a: Detection, b: Detection): number {
 }
 
 /** Non-Max Suppression retaining highest-score boxes with IoU threshold. */
-function nonMaxSuppression(dets: Detection[], iouThreshold: number): Detection[] {
+function nonMaxSuppression(dets: Detection[], iouThreshold: number, classAgnostic: boolean): Detection[] {
+  if (classAgnostic) {
+    return nmsGroup(dets, iouThreshold);
+  }
+  const byClass = new Map<string, Detection[]>();
+  for (const d of dets) {
+    const arr = byClass.get(d.label) || []; arr.push(d); byClass.set(d.label, arr);
+  }
+  const result: Detection[] = [];
+  for (const arr of byClass.values()) {
+    result.push(...nmsGroup(arr, iouThreshold));
+  }
+  return result;
+}
+
+function nmsGroup(dets: Detection[], iouThreshold: number): Detection[] {
   const sorted = [...dets].sort((a,b) => b.score - a.score);
   const keep: Detection[] = [];
   for (const det of sorted) {

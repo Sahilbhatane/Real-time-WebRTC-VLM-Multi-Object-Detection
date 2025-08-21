@@ -12,7 +12,15 @@
 	</head>
 	<body>
 		<div class="notice">Streaming rear camera via WebRTC (room: room1)</div>
-		<video id="local" playsinline autoplay muted></video>
+		<div style="position:relative;width:100%;max-width:100%;">
+			<video id="local" playsinline autoplay muted style="width:100%;height:auto;display:block;background:#000;"></video>
+			<canvas id="overlay" style="position:absolute;inset:0;pointer-events:none;"></canvas>
+			<div id="mob-stats" style="position:absolute;top:4px;left:4px;background:rgba(0,0,0,0.5);color:#0f0;font:10px monospace;padding:3px 5px;border-radius:4px;white-space:pre;max-width:46%;"></div>
+			<div id="mob-controls" style="position:absolute;top:4px;right:4px;background:rgba(0,0,0,0.55);color:#fff;font:10px system-ui;padding:4px 6px;border-radius:6px;display:flex;gap:6px;align-items:center;">
+				<label style="display:flex;align-items:center;gap:4px;">Thr <input id="thrSlider" type="range" min="0.05" max="0.9" step="0.01" value="0.40" style="width:90px" /> <span id="thrVal">0.40</span></label>
+			</div>
+		</div>
+		<div style="padding:6px 8px;font:11px monospace;opacity:.6" id="debug-info"></div>
 		<script type="module" src="/src/mobile.ts"></script>
 	</body>
 </html>
