@@ -235,9 +235,6 @@ Run with `MODE=server` (see above) – viewer will listen for a `detections` Dat
 | No detections (server) | Confirm server process running and `detections` DataChannel appears open in DevTools. |
 | metrics.json empty | Let benchmark run full duration and ensure frames/detections occurred. |
 
-## Legacy YOLO
-The removed YOLO ONNX WebAssembly pipeline (wasm-infer) can be restored from git history if needed. It previously used `onnxruntime-web` with a dynamic frame submission buffer. This refactor eliminated that dependency for a simpler demo footprint.
-
 ## Loom Video Guidance Checklist
 Record ~1 minute:
 * Phone streaming to viewer overlay (COCO boxes visible).
